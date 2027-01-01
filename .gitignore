@@ -1,0 +1,36 @@
+# Secrets & local env
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*secret*
+*credentials*
+
+# Local session data / dumps / databases (never commit real host logs)
+*.jsonl
+*.sqlite
+*.sqlite3
+*.db
+local-dumps/
+.gemini/
+.codex/
+.claude/
+
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+out/
+.venv/
+venv/
+__pycache__/
+*.pyc
+target/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
