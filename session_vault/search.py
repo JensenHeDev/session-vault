@@ -2,25 +2,26 @@
 from collections import deque
 import re
 
-# Exclude the entire line, not just the apparent value. Never return match excerpts.
+# Exclude the entire line before indexing or projecting local evidence.
 _SENSITIVE = re.compile(
     r"""(?ix)
-    \b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:
+    \b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]
     | \bbearer\s+\S+
+    | --(?:api[_-]?key|access[_-]?token|password|token|secret)(?:\s+|=|$)
     | (?:api[_-]?key|access[_-]?key|private[_-]?key|password|passwd|secret|token|密钥|密码)
       ["'\x60]?\s*(?:[:=：]|\s+is\s+)
-    | (?:^|[\s"'\x60=:])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{8,}
+    | (?<![a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[a-z0-9_-]{8,}
     | \beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]+\.[a-z0-9_-]+
-    | ://[^\s/]+:[^\s/]+@
+    | ://[^\s/@:]+:[^\s/@]+@
     """)
 _BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.I)
 _END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----", re.I)
 
 
-def searchable(value):
+def clean(value):
     if not isinstance(value, str):
         return ""
-    private = False
+    private = continuation = False
     kept = []
     for line in value.splitlines():
         if _BEGIN.search(line):
@@ -28,10 +29,21 @@ def searchable(value):
         if private:
             if _END.search(line):
                 private = False
+            continuation = False
             continue
-        if not _SENSITIVE.search(line):
+        if _END.search(line):
+            # The beginning of a clipped block may be outside this message.
+            kept.clear()
+            continue
+        if continuation or _SENSITIVE.search(line):
+            continuation = not line.strip() or line.rstrip().endswith((":", "：", "=", "\\", "\x60", "^"))
+        else:
             kept.append(line)
-    return "\n".join(kept).strip().casefold()
+    return "\n".join(kept).strip().encode("utf-8", "replace").decode()
+
+
+def searchable(value):
+    return clean(value).casefold()
 
 
 class SearchBuffer:

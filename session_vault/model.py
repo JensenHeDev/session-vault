@@ -1,4 +1,4 @@
-"""The public projection deliberately has no free-form text fields."""
+"""Bounded private evidence and a separate facts-only projection."""
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -6,18 +6,20 @@ from datetime import datetime
 from hashlib import blake2s
 import re
 
-from .search import SearchBuffer, searchable
+from .search import SearchBuffer, clean
 
 CLIENTS = {"codex": "Codex / Orca", "claude": "Claude Code", "ag": "Antigravity"}
-STATES = {"running": "活跃中", "stalled": "疑似停滞", "done": "已完成",
-          "error": "异常", "aborted": "已中断", "idle": "空闲", "unknown": "未知"}
+STATES = {"running": "活跃中", "stalled": "疑似卡死", "done": "已完成",
+          "error": "异常", "waiting": "待用户确认", "aborted": "人工中止 / 刹车", "idle": "空闲", "unknown": "未知"}
 EVENTS = {"start": "开始处理", "user": "收到用户请求", "reply": "助手回复",
           "call": "发起工具调用", "result": "收到工具结果", "error": "记录到错误",
           "aborted": "任务中断", "done": "本轮完成", "compact": "上下文压缩",
-          "step": "记录到步骤", "failed": "工具执行失败"}
+          "waiting": "待用户确认", "step": "记录到步骤", "failed": "工具执行失败"}
 SIGNALS = {
     "error": "末次处理出现错误，请在原客户端核实",
-    "aborted": "末次处理已中断，继续前请确认执行进度",
+    "waiting": "有待回答的问题或授权请求，请回原客户端处理",
+    "compact": "检测到上下文压缩，请核对交接信息是否完整",
+    "aborted": "人工中止或主动刹车，继续前请确认进度",
     "stalled": "处理开始后至少 15 分钟无新记录，可能仍在等待",
     "pending": "仍有工具调用未见对应结果",
     "context": "上下文用量达到窗口的 80%，建议准备交接",
@@ -57,7 +59,9 @@ def stamp(value):
     try:
         if isinstance(value, str):
             value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        if isinstance(value, (float, int)) and 0 < value < 32_503_680_000:
+        if type(value) in (float, int) and 10**11 <= value < 32_503_680_000_000:
+            value /= 1000
+        if type(value) in (float, int) and 0 < value < 32_503_680_000:
             return int(value)
     except (ValueError, OverflowError, OSError):
         pass
@@ -68,6 +72,8 @@ def stamp(value):
 class Session:
     client: str
     key: str
+    revision: str = ""
+    source_id: str = ""
     started: int = 0
     last: int = 0
     state: str = "unknown"
@@ -80,6 +86,19 @@ class Session:
     partial: bool = False
     stale: bool = False
     topics: list = field(default_factory=list)
+    cwd: str = ""
+    title: str = ""
+    origin: str = ""
+    parent: str = ""
+    relay: str = ""
+    first: str = ""
+    latest: str = ""
+    answer: str = ""
+    compactions: int = 0
+    clipped: bool = False
+    trail: deque = field(default_factory=deque, repr=False)
+    files: dict = field(default_factory=dict, repr=False)
+    _length: int = 0
     events: deque = field(default_factory=lambda: deque(maxlen=500))
     index: bytes = field(default=b"", repr=False)
     limited: bool = False
@@ -95,23 +114,50 @@ class Session:
             self.started = min(self.started or at, at)
             self.last = max(self.last, at)
 
+    def note(self, at, kind, value):
+        if not value:
+            return
+        if len(value) > 2400:
+            value = value[:1600] + "\n…（节选）…\n" + value[-750:]
+            self.clipped = True
+        self.trail.append((at or self.last, kind, value))
+        self._length += len(value)
+        while len(self.trail) > 240 or self._length > 64000:
+            self._length -= len(self.trail.popleft()[2])
+            self.clipped = True
+
     def event(self, at, kind):
         self.observe(at)
         self.events.append((at or self.last, kind))
         self.turns += kind == "user"
         self.calls += kind == "call"
         self.errors += kind in ("error", "failed")
+        if kind == "compact":
+            self.compactions += 1
+            self.used = 0
+            self.note(at, kind, EVENTS[kind])
+        if kind in ("result", "failed") and self.state in ("done", "aborted", "error"):
+            return  # A late tool receipt does not start another turn.
         if kind in ("start", "user", "call", "result", "reply"):
             self.state = "running"
         elif kind == "failed":
-            self.state = "error"
-        elif kind in ("done", "error", "aborted"):
+            # A failed command (including a search with no hits) is not a client crash.
+            self.state = "running"
+        elif kind in ("done", "error", "aborted", "waiting"):
             self.state = kind
 
-    def add_text(self, value, user=False):
-        text = searchable(value)
-        if not text:
+    def add_text(self, value, user=False, at=None):
+        visible = clean(value)
+        if not visible:
             return
+        text = visible.casefold()
+        if user:
+            self.latest = visible[:1600]
+            self.first = self.first or self.latest
+        else:
+            self.answer = visible[-1600:]
+        if at is not None:
+            self.note(at, "user" if user else "reply", visible)
         if user and len(self.topics) < 3:
             matches = []
             for label, regex in TOPICS.items():
@@ -124,30 +170,39 @@ class Session:
     def finish(self, fallback):
         if not self.last:
             self.partial = True
-            self.started = self.last = fallback
+            self.started = self.last = stamp(fallback)
         self.index = self._text.freeze()
         self.limited = self._text.limited
         self._text = SearchBuffer()
         return self
 
-    def matches(self, words):
-        labels = " ".join([CLIENTS[self.client], self.key, *self.topics]).casefold().encode()
+    def matches(self, words, title=""):
+        labels = " ".join([CLIENTS[self.client], self.key, self.cwd, title, self.title,
+                           *self.topics, *self.files]).casefold().encode()
         return all(word in labels or word in self.index for word in words)
 
     def summary(self, now):
         state = self.state
+        if state == "done" and re.search(
+                r"^(?:准备交接|写\s*handoff(?:\.md)?|注意上下文额度|该开新窗口接力了|"
+                r"请?停止(?:当前)?(?:工作|开发)|请?立即刹车)(?:[。！!，,\s]|$)", self.latest, re.I):
+            state = "aborted"
         if state == "running" and now - self.last >= 900:
             state = "stalled"
         if self.stale or self.last > now + 300:
             state = "unknown"
         flags = [state] if state in ("error", "aborted", "stalled") else []
-        if self.pending and state != "running":
+        if state == "waiting":
+            flags.append("waiting")
+        if self.pending and state not in ("running", "waiting", "done"):
             flags.append("pending")
         if self.limit and self.used >= self.limit * .8:
             flags.append("context")
         elif not self.limit and self.used >= 150_000:
             flags.append("large")
-        if self.calls >= 65:
+        if self.compactions:
+            flags.append("compact")
+        if self.calls >= 65 and state in ("running", "waiting", "stalled"):
             flags.append("long")
         if self.last > now + 300:
             flags.append("clock")
@@ -160,4 +215,7 @@ class Session:
         return dict(id=self.key, client=self.client, start=self.started, last=self.last,
                     state=state, turns=self.turns, calls=self.calls, errors=self.errors,
                     used=self.used, limit=self.limit, pending=self.pending,
-                    topics=self.topics, flags=flags)
+                    topics=[topic for topic in self.topics if topic in TOPICS], flags=flags,
+                    compactions=self.compactions,
+                    attention=state in ("error", "stalled", "waiting") or
+                    (state == "running" and bool({"context", "long", "large"} & set(flags))))

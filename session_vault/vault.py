@@ -1,7 +1,7 @@
 """Single-writer index. Publish complete generations, serve the previous one during scans."""
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import stat
@@ -11,6 +11,9 @@ import time
 from .antigravity import read_ag
 from .jsonlogs import read_jsonl
 from .model import CLIENTS, STATES, EVENTS, SIGNALS
+from .local import LocalState, incident, local_path, reveal
+from .projects import digest, identity, organize, title_index
+from .report import local_report, share_report
 from .snapshot import check_parents, linked, version
 
 
@@ -32,39 +35,61 @@ def sources():
             Source("ag", ag / "conversations", 0))
 
 
-def discover(root, suffix, depth):
+def discover(root, suffix, depth, failures=None):
     if linked(root.lstat()):
         raise OSError("link skipped")
     with os.scandir(root) as entries:
         for entry in entries:
             try:
                 info = entry.stat(follow_symlinks=False)
+                if linked(info):
+                    continue
+                if stat.S_ISREG(info.st_mode) and entry.name.lower().endswith(suffix):
+                    yield Path(entry.path)
+                elif depth and stat.S_ISDIR(info.st_mode):
+                    yield from discover(Path(entry.path), suffix, depth - 1, failures)
             except FileNotFoundError:
-                continue
-            if linked(info):
-                continue
-            if stat.S_ISREG(info.st_mode) and entry.name.endswith(suffix):
-                yield Path(entry.path)
-            elif depth and stat.S_ISDIR(info.st_mode):
-                yield from discover(Path(entry.path), suffix, depth - 1)
+                continue  # A rotated subdirectory must not discard its siblings.
+            except OSError:
+                if failures is None:
+                    raise
+                failures.add(Path(entry.path))
+
+
+def identify(source, path, item, signature):
+    # Only Codex active/archive copies have interchangeable parent directories.
+    if source.client == "codex":
+        scope = (source.root.parent, path.name, (item.origin, identity(item.cwd)[0]))
+    else:
+        scope = (path.parent, path.name, item.origin)
+    parent, name, origin = scope
+    item.source_id = digest(json.dumps(os.path.normcase(os.path.abspath(source.root.parent))))
+    item.key = digest(json.dumps([source.client, os.path.normcase(os.path.abspath(parent)), name, origin]))
+    item.revision = digest(repr(signature))
 
 
 class Vault:
-    def __init__(self, roots=None, demo=None):
+    def __init__(self, roots=None, demo=None, state_home=None):
         self.roots = sources() if roots is None else roots
         self.cache = {}
         self.records = {s.key: s for s in demo or []}
         self.demo = demo is not None
+        self.state = LocalState(self.roots, state_home, self.demo)
+        self.info, self.chains = organize(self.records, {})
         self.synced = int(time.time()) if self.demo else 0
         self.report = {key: dict(folders=int(self.demo), skipped=0) for key in CLIENTS}
         self.lock = Lock()
+        self.scan_lock = Lock()
+        self.stopped = Event()
         self.wake = Event()
         self.scanning = False
         self.failed = False
 
     def run(self):
-        while True:
+        while not self.stopped.is_set():
             self.wake.clear()
+            if self.stopped.is_set():
+                break
             try:
                 self.scan()
             except Exception:
@@ -72,35 +97,52 @@ class Vault:
                 self.failed = True
             self.wake.wait(10)
 
+    def stop(self):
+        self.stopped.set()
+        self.wake.set()
+
     def scan(self):
-        self.scanning = True
-        try:
-            if not self.demo:
-                self._rebuild()
-            self.synced = int(time.time())
-            self.failed = False
-        finally:
-            self.scanning = False
+        with self.scan_lock:
+            self.scanning = True
+            try:
+                if not self.demo:
+                    self.state.reload()
+                    self._rebuild()
+                self.synced = int(time.time())
+                self.failed = False
+            finally:
+                self.scanning = False
 
     def _rebuild(self):
         cache = {}
+        indexes = {}
         report = {key: dict(folders=0, skipped=0) for key in CLIENTS}
         for source in self.roots:
+            if self.stopped.is_set():
+                return
             client, root = source.client, source.root
             stats = report[client]
+            failures = set()
             try:
+                local_path(root.absolute())
                 check_parents(root)
-                paths = list(discover(root, ".db" if client == "ag" else ".jsonl", source.depth))
+                if client == "codex" and root.name == "sessions":
+                    indexes[root.parent] = title_index(root.parent / "session_index.jsonl")
+                paths = list(discover(root, ".db" if client == "ag" else ".jsonl", source.depth, failures))
                 stats["folders"] += 1
             except FileNotFoundError:
                 continue
-            except OSError:
-                stats["skipped"] += 1
+            except (OSError, ValueError):
+                paths = []
+                failures = {root}
+            if failures:
+                stats["skipped"] += len(failures)
                 for key, (_, item) in self.cache.items():
-                    if key[0] == source:
-                        cache[key] = (None, replace(item, stale=True, index=b""))
-                continue
+                    if key[0] == source and any(key[1].is_relative_to(f) for f in failures):
+                        cache[key] = (None, stale(item))
             for path in paths:
+                if self.stopped.is_set():
+                    return
                 key = (source, path)
                 previous, item = self.cache.get(key, (None, None))
                 try:
@@ -113,71 +155,87 @@ class Vault:
                             item = read_jsonl(client, path, size, ns // 10**9)
                             if version(path) != signature:
                                 raise OSError("snapshot changed")
+                        identify(source, path, item, signature)
                     cache[key] = (signature, item)
                 except Exception:
                     stats["skipped"] += 1
                     if previous_item := self.cache.get(key):
-                        cache[key] = (None, replace(previous_item[1], stale=True, index=b""))
-        by_key = {}
-        for _, item in cache.values():
-            if item.key not in by_key or by_key[item.key].last < item.last:
+                        cache[key] = (None, stale(previous_item[1]))
+        by_key, names, ranks = {}, {}, {}
+        for (source, _), (signature, item) in cache.items():
+            rank = (not item.stale, item.last, not item.partial, signature[0][1] if signature else 0)
+            if item.key not in ranks or ranks[item.key] < rank:
+                ranks[item.key] = rank
                 by_key[item.key] = item
+                if item.origin:
+                    names[item.key] = indexes.get(source.root.parent, {}).get(item.origin, "")
+        if self.stopped.is_set():
+            return
+        info, chains = organize(by_key, names)
         self.cache = cache
         with self.lock:
             self.records, self.report = by_key, report
+            self.info, self.chains = info, chains
 
-    def query(self, q="", refresh=False):
-        if refresh and not self.scanning:
+    def _row(self, s, now, info):
+        row = s.summary(now)
+        row.update(info[s.key])
+        row["folder"] = bool(s.cwd) and not self.demo
+        row["incident"] = incident(row, s.revision) if row["attention"] else ""
+        row["ignored"] = row["incident"] in self.state.ignored
+        row["attention"] &= not row["ignored"]
+        return row
+
+    def query(self, q="", refresh=False, *, local=False):
+        if refresh and not self.scanning and not self.demo:
             self.wake.set()
         now = int(time.time())
         with self.lock:
-            records, report = self.records, self.report
+            records, report, info = self.records, self.report, self.info
         words = [x.encode("utf-8", "replace") for x in q.casefold().split()]
-        rows = [s.summary(now) for s in records.values() if not words or s.matches(words)]
+        rows = [self._row(s, now, info) if local else s.summary(now) for s in records.values()
+                if not words or s.matches(words, info[s.key]["title"])]
         rows.sort(key=lambda r: (-r["last"], r["id"]))
         counts = Counter(s.client for s in records.values())
         return dict(rows=rows, now=now, report=report, counts=counts, demo=self.demo,
                     synced=self.synced, scanning=self.scanning or self.wake.is_set(), failed=self.failed,
-                    clients=CLIENTS, states=STATES, signals=SIGNALS, events=EVENTS)
+                    clients=CLIENTS, states=STATES, signals=SIGNALS, events=EVENTS,
+                    stateUnavailable=self.state.unavailable)
 
-    def detail(self, key):
-        s = self.records.get(key)
+    def detail(self, key, *, local=False):
+        with self.lock:
+            records, info, chains = self.records, self.info, self.chains
+        s = records.get(key)
         if s is None:
             return None
-        row = s.summary(int(time.time()))
-        return dict(row=row, events=list(s.events), markdown=export(row, s.events))
+        now = int(time.time())
+        if not local:
+            row = s.summary(now)
+            row.pop("id")
+            return dict(row=row, **share_report(row, s.events))
+        row = self._row(s, now, info)
+        chain = [self._row(records[k], now, info) for k in chains[row["chain"]]]
+        return dict(row=row, **local_report(s, row, chain))
+
+    def review(self, key, token, ignore):
+        with self.lock:
+            s = self.records.get(key)
+            if not s:
+                return False
+            row = self._row(s, int(time.time()), self.info)
+            if not token or token != row["incident"] or row["state"] not in ("error", "stalled"):
+                return False
+            self.state.review(token, ignore)
+            return True
+
+    def open_project(self, key):
+        s = self.records.get(key)
+        if self.demo or not s or s.stale:
+            raise ValueError("no project")
+        reveal(s.cwd)
 
 
-def export(row, events):
-    def utc(at):
-        return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if at else "未知"
-
-    client = row["client"]
-    lines = ["# 会话事实摘录", "", f"- 客户端：{CLIENTS[client]}",
-             "- 固定主题标签：" + "、".join(row["topics"] or ["未分类"]),
-             f"- 记录范围（UTC）：{utc(row['start'])} 至 {utc(row['last'])}",
-             f"- 末次状态（推断）：{STATES[row['state']]}",
-             f"- 请求轮次：{row['turns']} · 工具调用：{row['calls']} · 错误记录：{row['errors']}"]
-    if client == "ag":
-        lines.append("- Antigravity 轮次、工具调用和状态均由步骤类型估算。")
-    if row["used"]:
-        lines.append(f"- 最近上下文用量（估算）：{row['used']} / {row['limit'] or '窗口未知'} tokens")
-    lines.extend(["", "## 健康提示", ""])
-    lines.extend(["- " + SIGNALS[k] for k in row["flags"]] or ["- 未触发已知规则"])
-    # Count only turns whose start is still in the bounded event buffer.
-    groups = []
-    for at, kind in events:
-        if kind in ("start", "user"):
-            groups.append([at, Counter(), kind])
-        if groups:
-            groups[-1][1][kind] += 1
-            groups[-1][2] = kind
-    if groups:
-        lines.extend(["", "## 最近轮次（UTC，最多 8 轮）", ""])
-        for at, counts, last in groups[-8:]:
-            errors = counts["error"] + counts["failed"]
-            lines.append(f"- {utc(at)} · 调用 {counts['call']} 次 · 错误 {errors} 次 · 末次事件：{EVENTS[last]}")
-    lines.extend(["", "## 最近事件（UTC，最多 30 条）", ""])
-    lines.extend(f"- {utc(at)} · {EVENTS[kind]}" for at, kind in list(events)[-30:])
-    lines.extend(["", "仅含结构化事实。未包含原文、工具参数、路径或会话标识。", ""])
-    return "\n".join(lines)
+def stale(item):
+    # Drop every private field if the corresponding snapshot can no longer be verified.
+    return replace(item, stale=True, index=b"", title="", cwd="", origin="", relay="", parent="",
+                   first="", latest="", answer="", files={}, trail=type(item.trail)())

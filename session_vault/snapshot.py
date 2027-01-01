@@ -23,7 +23,7 @@ def check_parents(path):
 
 
 def signature(info):
-    if linked(info) or not stat.S_ISREG(info.st_mode):
+    if linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise OSError("not a regular file")
     return info.st_size, info.st_mtime_ns, info.st_ino
 
@@ -42,6 +42,7 @@ def checked_reader(path):
         if signature(os.fstat(stream.fileno())) != before:
             raise OSError("source replaced")
         yield stream
+        check_parents(path)
         if signature(os.fstat(stream.fileno())) != before or file_info(path) != before:
             raise OSError("source changed")
 
@@ -49,7 +50,7 @@ def checked_reader(path):
 def version(path):
     main = file_info(path)
     extra = []
-    if path.suffix == ".db":
+    if path.suffix.lower() == ".db":
         for suffix in ("-wal", "-journal"):
             other = sidecar(path, suffix)
             try:

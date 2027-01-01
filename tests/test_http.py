@@ -11,7 +11,7 @@ from session_vault.vault import Vault
 class LocalService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = Server(0, Vault(demo=examples()))
+        cls.server = Server(0, Vault([], demo=examples()))
         cls.worker = Thread(target=cls.server.serve_forever, daemon=True)
         cls.worker.start()
 

@@ -35,7 +35,7 @@ class Antigravity(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.path = self.root / "example.db"
-        self.v = Vault([Source("ag", self.root, 0)])
+        self.v = Vault([Source("ag", self.root, 0)], state_home=self.root / "app")
         self.meta = blob(1, integer(8) + integer(int(time.time())-45))
 
     def create(self, wal=False):

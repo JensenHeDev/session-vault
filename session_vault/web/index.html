@@ -4,80 +4,47 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Session Vault · 会话总览</title>
+  <title>Session Vault</title>
   <link rel="icon" href="/mark.svg">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <aside id="sidebar">
-    <div class="brand"><img src="/mark.svg" width="32" height="32" alt="">Session Vault</div>
-    <nav aria-label="视图">
-      <button data-view="all" aria-pressed="true"><i data-icon="grid"></i>会话总览</button>
-      <button data-view="timeline"><i data-icon="clock"></i>时间线</button>
-      <button data-view="health"><i data-icon="heart"></i>健康诊断<b id="attention"></b></button>
-    </nav>
-    <div class="divider"></div>
-    <p class="eyebrow">客户端</p>
-    <nav id="clients" aria-label="按客户端筛选"></nav>
-    <div class="foot">
-      <button id="sources"><i data-icon="database"></i>数据源<span id="connected"></span></button>
-      <div class="safety"><i data-icon="shield"></i><div>本机只读<small>仅在内存中索引</small></div></div>
+  <header class="top">
+    <div class="brand"><img src="/mark.svg" width="29" height="29" alt="">Session Vault <small>0.2</small></div>
+    <button class="mobile" id="menu" aria-label="切换导航" aria-expanded="false" data-icon="menu"></button>
+    <label class="search"><i data-icon="search"></i>
+      <input type="search" id="q" maxlength="200" aria-label="搜索会话" placeholder="搜索项目、会话、文件或对话…" autocomplete="off" spellcheck="false">
+      <kbd>/</kbd>
+    </label>
+    <div class="sync"><span id="sync" role="status">正在连接</span>
+      <button id="pause" title="暂停自动刷新" aria-label="暂停自动刷新" data-icon="pause"></button>
+      <button id="refresh" title="立即重新扫描" aria-label="立即重新扫描" data-icon="rotate"></button>
     </div>
+  </header>
+  <aside>
+    <nav id="views" aria-label="工作台"></nav>
+    <div class="label">客户端</div><nav id="clients" aria-label="客户端"></nav>
+    <div class="label">项目</div><nav id="projects" aria-label="项目"></nav>
+    <button id="sources"><i data-icon="shield"></i>只读数据源<i data-icon="arrow"></i></button>
   </aside>
-  <button id="shade" aria-label="关闭导航" hidden></button>
-  <main>
-    <header>
-      <button class="square" id="menu" aria-label="展开导航" aria-expanded="false"><i data-icon="menu"></i></button>
-      <h1>会话总览</h1><span id="demo" hidden>演示数据</span>
-      <div class="sync">
-        <span id="time"></span>
-        <button id="auto" aria-pressed="true"><span class="dot"></span><span id="autoLabel">自动刷新</span><i data-icon="pause"></i></button>
-        <button id="refresh" class="square" title="立即刷新" aria-label="立即刷新"><i data-icon="rotate"></i></button>
+  <section class="library" aria-label="会话列表">
+    <div class="heading">
+      <div class="line"><h1 id="view">会话总览</h1><span id="total"></span>
+        <button id="sort" data-icon="sort" aria-label="切换时间排序" title="最近活动优先"></button></div>
+      <div class="line filters">
+        <select id="status" aria-label="筛选状态"><option value="">全部状态</option></select>
+        <select id="range" aria-label="时间范围">
+          <option value="0">全部时间</option><option value="1">近 24 小时</option>
+          <option value="7">近 7 天</option><option value="30">近 30 天</option>
+        </select>
+        <button id="reset">重置</button>
       </div>
-    </header>
-    <div role="status" id="notice" hidden></div>
-    <section id="overview" aria-label="最近活动与筛选">
-      <button data-mode="all"><span><i data-icon="layers"></i>全部会话</span><strong>—</strong></button>
-      <button data-mode="running"><span><i data-icon="heart"></i>活跃中</span><strong>—</strong></button>
-      <button data-mode="health"><span><i data-icon="warn"></i>需关注</span><strong>—</strong></button>
-      <button data-mode="day"><span><i data-icon="chart"></i>近 24 小时<span id="dayCount"></span></span>
-        <svg id="chart" viewBox="0 0 240 40" role="img" aria-label="按最近活动时间统计的会话数，每柱一小时" preserveAspectRatio="none"></svg>
-      </button>
-    </section>
-    <div class="workspace">
-      <section id="list" aria-label="会话列表">
-        <div class="toolbar">
-          <label class="search"><i data-icon="search"></i>
-            <input id="query" type="search" placeholder="搜索会话内容或编号" aria-label="搜索会话内容或编号" maxlength="200" autocomplete="off" spellcheck="false">
-            <kbd>/</kbd>
-          </label>
-          <label class="filter"><i data-icon="filter"></i>
-            <select id="status" aria-label="会话状态"><option value="">全部状态</option></select>
-            <i data-icon="down"></i>
-          </label>
-          <label class="filter period">
-            <select id="period" aria-label="时间范围">
-              <option value="0">全部时间</option>
-              <option value="1">近 24 小时</option>
-              <option value="7">近 7 天</option>
-              <option value="30">近 30 天</option>
-            </select>
-            <i data-icon="down"></i>
-          </label>
-        </div>
-        <div id="scope" hidden></div>
-        <div class="columns">
-          <span>会话 <small id="count"></small></span><span>状态</span><span>轮次</span><span>调用</span>
-          <button id="sort" title="切换时间排序">最近活动 <span>↓</span></button>
-        </div>
-        <div id="rows"><div class="empty">正在建立本机索引…</div></div>
-        <button id="more" hidden>加载更多</button>
-      </section>
-      <section id="detail" aria-label="会话详情"></section>
     </div>
-  </main>
-  <dialog id="drawer" aria-label="会话详情"></dialog>
-  <dialog id="popup" aria-labelledby="popTitle"></dialog>
+    <div id="list"><div class="empty">正在读取本机会话…</div></div>
+  </section>
+  <main id="report" aria-label="会话战报"><div class="empty">正在载入战报…</div></main>
+  <dialog id="popup" aria-labelledby="popTitle"><div id="popBody"></div></dialog>
+  <div id="toast" role="status" hidden></div>
 </body>
 </html>

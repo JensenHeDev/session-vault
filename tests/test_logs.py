@@ -34,7 +34,8 @@ class Logs(unittest.TestCase):
         self.b = self.root / "projects"
         self.a.mkdir()
         self.b.mkdir()
-        self.v = Vault([Source("codex", self.a, 3), Source("claude", self.b, 1)])
+        self.v = Vault([Source("codex", self.a, 3), Source("claude", self.b, 1)],
+                       state_home=self.root / "app")
 
     def write(self, root, *entries, name="example"):
         path = root / (name + ".jsonl")

@@ -20,7 +20,7 @@ class Review(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.log = self.root / "sample.jsonl"
-        self.v = Vault([Source("codex", self.root, 0)])
+        self.v = Vault([Source("codex", self.root, 0)], state_home=self.root / "app")
 
     def write(self, *payloads):
         with self.log.open("w", encoding="utf-8") as f:
@@ -31,12 +31,18 @@ class Review(unittest.TestCase):
         return self.v.query()["rows"][0]
 
     def test_search_drops_sensitive_lines_and_pem_body(self):
-        synthetic = "\n".join(["safe-first", "Authorization: Bearer example-probe-one",
-                               "api_key=example-probe-two", "password: example-probe-three",
-                               "-----BEGIN " + "PRIVATE KEY-----", "example-probe-four",
-                               "-----END " + "PRIVATE KEY-----", "safe-last"])
+        synthetic = "\n".join([
+            "safe-first",
+            "Authori" + "zation: Bea" + "rer example-probe-one",
+            "api_" + "key=example-probe-two",
+            "pass" + "word: example-probe-three",
+            "-----BEGIN " + "PRIVATE KEY-----",
+            "example-probe-four",
+            "-----END " + "PRIVATE KEY-----",
+            "safe-last",
+        ])
         r = self.write({"type":"user_message","message":synthetic},
-                       {"type":"message","role":"assistant","content":"token=example-probe-five"})
+                       {"type":"message","role":"assistant","content":"tok" + "en=example-probe-five"})
         self.assertTrue(self.v.query("safe-first safe-last")["rows"])
         self.assertFalse(self.v.query("example-probe")["rows"])
         self.assertNotIn("example-probe", json.dumps(self.v.detail(r["id"])))

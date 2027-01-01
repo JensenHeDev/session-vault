@@ -1,26 +1,26 @@
-# Session Vault 本地交接
-
-状态为 DONE。首版 MVP 和严格自审均已收口。当前没有未完成的验收或发布任务。后续版本请用新会话接手。
+# session-vault 1/1 DONE
 
 ## 当前进度
 
-本地服务已启动，监听 http://127.0.0.1:8765/ 。自审结束时首页和查询接口均为 HTTP 200，已确认加载真实来源。再次运行前先确认端口状态，避免启动第二个实例。运行方式及数据源说明见 README.md。
+Session Vault v0.2 桌面试用版已完成本轮独立自审、修复和本机验收。验收窗口及测试服务已关闭。保留原有工作区改动、MIT LICENSE 和 .gitignore，未打标签或发布。
+
+已确认继续对客户端目录只读，桌面交互以隔离合成数据验收，真实来源仅做内存检查并输出统计。未保存真实会话、路径清单、截图或数据库副本。无需要用户拍板的事项。
 
 ## 已改文件
 
-- session_vault/snapshot.py、antigravity.py 实现只读文件校验、内存数据库、WAL 已提交帧读取和步骤提取。
-- session_vault/model.py、search.py、jsonlogs.py、vault.py 负责流式读取、限制索引大小、过滤疑似凭据、失效缓存清理、状态推断与固定字段摘要。
-- session_vault/__main__.py、__init__.py、demo.py 和 web/ 提供回环 HTTP 服务、合成演示和响应式界面。本轮修正了排序选中项、详情滚动、检索响应时序和断线提示。
-- tests/ 包含四组使用合成样本的测试。README.md 和 start-session-vault.cmd 提供使用说明和 Windows 启动入口。
-- 保留 LICENSE 与 .gitignore。未创建提交、标签或正式发布。
+- `session_vault/{snapshot,vault,local,desktop,__main__}.py` 加强来源及写入目录隔离、局部读取失败处理、归档择优、忽略标记校验与同步、临时配置目录隔离、预览一致性和退出控制。
+- `session_vault/{jsonlogs,antigravity,evidence,model,search}.py` 修正跨轮去重、终态与迟到回执、失败工具、可选字段兼容、分段脱敏及分享主题过滤。
+- `session_vault/{projects,report}.py` 和 `session_vault/web/app.js` 收紧接力推断与来源归属，处理同秒变更、分享切换、刷新和剪贴板回调。
+- `tests/test_audit.py` 新增 23 项合成回归。更新 `tests/{test_db,test_http,test_logs,test_review,test_workbench,desktop_smoke}.py`、`README.md` 和本交接文件。
 
 ## 验证结果
 
-- `python -B -W error::ResourceWarning -m unittest discover` 共 35 项通过。浏览器脚本语法检查通过。
-- `python -B -m session_vault --check` 三端共 500 条，跳过 0 个来源项，1 个空步骤库标为不完整。
-- 真实只读联调对比了 1,108 个源文件与附属文件的内容指纹和修改时间，全部一致，无增删。验证三端摘要、查询返回字段及本机服务。真实桌面与手机视口验证了列表、排序、筛选、预览和详情。
-- 验收期间未将真实会话正文、来源路径或数据库写入仓库。不要将真实来源作为自动化测试输入。
+- 系统 Python 与桌面虚拟环境分别运行 `python -B -W error::ResourceWarning -m unittest discover -q`，均为 69/69 通过。桌面环境资源警告 0。
+- `.venv\Scripts\python.exe -B -m tests.desktop_smoke` 通过。合成 WebView2 实测覆盖独立窗口、链条、分享隔离、延迟剪贴板回调、Markdown 导出、刷新遮蔽、忽略与恢复、关窗和端口释放。
+- 三个 JS 模块语法、差异空白、许可及忽略规则、合成 CLI 共 6/6 通过。
+- 实际来源只读检查共 509 条，Codex / Orca 200、Claude Code 2、Antigravity 307。跳过 0，Antigravity 不完整 1，状态未知共 1。33 条接力链含 125 窗，其中 92 次连接为提示推断。已完成会话进入需关注 0。509 份分享详情的字段及主题检查越界 0。
+- 本次只读扫描的 Python 进程审计记录来源文件打开 512 次、写入或修改请求 0、SHM 打开 0、磁盘 SQLite 连接 0。以上为验收时点统计，未逐条人工核对接力关系。
 
 ## 下一步清单
 
-本轮无需继续改动。如用户决定推进后续版本，优先评估固定主题重名时的区分体验，仅用合成数据复现，保证不在页面和导出暴露原文或真实路径。再次运行完整回归和真实本机只读计数检查。
+本轮无未完成的检查。新指纹区分来源与快照版本，旧版忽略标记保留且不自动继承，相关异常可能重新提醒。分享预览重载后保持遮蔽，明确返回本机后才恢复私密界面。接力推断与诊断仍有不确定性，如收到新误判反馈，先用合成样本复现再回归。后续发布等用户另行安排。
