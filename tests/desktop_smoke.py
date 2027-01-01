@@ -11,6 +11,24 @@ from session_vault.desktop import launch
 from session_vault.vault import Vault
 
 
+def run_desktop(app, inspect):
+    with Server(0, app, private=True) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        scanner = Thread(target=app.run, daemon=True)
+        scanner.start()
+        worker.start()
+        try:
+            launch(f"http://{server.host}/#{server.access}", inspect, state=app.state)
+        finally:
+            server.shutdown()
+    worker.join(2)
+    scanner.join(2)
+    assert not worker.is_alive() and not scanner.is_alive()
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        assert sock.connect_ex(server.server_address) != 0
+
+
 def smoke():
     passed = []
     stage = ["startup"]
@@ -92,21 +110,7 @@ def smoke():
 
     with TemporaryDirectory() as tmp:
         app = Vault([], demo=examples(), state_home=Path(tmp) / "test")
-        with Server(0, app, private=True) as server:
-            worker = Thread(target=server.serve_forever, daemon=True)
-            scanner = Thread(target=app.run, daemon=True)
-            scanner.start()
-            worker.start()
-            try:
-                launch(f"http://{server.host}/#{server.access}", inspect, state=app.state)
-            finally:
-                server.shutdown()
-        worker.join(2)
-        scanner.join(2)
-        assert not worker.is_alive() and not scanner.is_alive()
-        with socket.socket() as sock:
-            sock.settimeout(1)
-            assert sock.connect_ex(server.server_address) != 0
+        run_desktop(app, inspect)
         assert passed, stage[0]
         files = list(Path(tmp).rglob("share-*.md"))
         assert len(files) == 1 and "Atlas" not in files[0].read_text(encoding="utf-8")

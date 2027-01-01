@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -153,7 +154,9 @@ def main():
     parser.add_argument("--check", action="store_true", help="scan once, print aggregate counts and exit")
     parser.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
     args = parser.parse_args()
-    vault = Vault(demo=examples() if args.demo else None)
+    # Spawn only from the guarded application entry point, never on import.
+    workers = max(1, min(6, (os.cpu_count() or 1) - 1))
+    vault = Vault(demo=examples() if args.demo else None, workers=workers)
     if args.check:
         vault.scan()
         info = vault.query()

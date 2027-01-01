@@ -70,7 +70,9 @@ select{border-color:#384447;background:var(--doc);padding:4px 6px;font-size:12px
 .group{display:flex;align-items:center;gap:7px;width:100%;font-size:13px;color:var(--ink);min-height:42px;background:var(--list);position:sticky;top:0;z-index:2;justify-content:flex-start;padding:7px 8px;font-weight:600;border-radius:0}
 .group:hover{background:var(--lift)}
 .group svg,.group small,.stats b{color:var(--quiet)}
-.entry{position:relative;margin:1px 0 3px;border:1px solid transparent;border-bottom-color:var(--rule);overflow:hidden}
+/* Defer off-screen layout while the startup list grows. Keep measured heights. */
+.entry{position:relative;margin:1px 0 3px;border:1px solid transparent;border-bottom-color:var(--rule);overflow:hidden;
+  content-visibility:auto;contain-intrinsic-block-size:auto 130px}
 .entry.selected{border-radius:9px;background:#1b3330;border:1px solid #346758}
 .entry.selected:before{position:absolute;content:"";top:14px;bottom:14px;left:0;width:3px;background:var(--mint);border-radius:4px}
 .record{display:block;text-align:left;width:100%;padding:11px 12px 12px}

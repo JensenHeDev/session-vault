@@ -1,0 +1,39 @@
+[package]
+name = "session-vault"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[features]
+desktop-probe = []
+
+[dependencies]
+axum = "0.8"
+blake2 = "0.10"
+chrono = "0.4"
+getrandom = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+memchr = "2"
+percent-encoding = "2"
+regex = "1"
+rusqlite = { version = "0.38", features = ["bundled", "limits", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "time", "sync"] }
+unicode-casefold = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows-core = "0.61"
+tao = "0.34"
+wry = { version = "0.54", default-features = false, features = ["os-webview"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+strip = true

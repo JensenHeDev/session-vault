@@ -1,4 +1,4 @@
-"""Single-writer index. Publish complete generations, serve the previous one during scans."""
+"""Single-writer index. Preview verified sessions at startup, then swap whole generations."""
 from collections import Counter
 from dataclasses import dataclass, replace
 import json
@@ -12,9 +12,14 @@ from .antigravity import read_ag
 from .jsonlogs import read_jsonl
 from .model import CLIENTS, STATES, EVENTS, SIGNALS
 from .local import LocalState, incident, local_path, reveal
+from .parallel import parse_jobs
 from .projects import digest, identity, organize, title_index
 from .report import local_report, share_report
 from .snapshot import check_parents, linked, version
+
+
+PREVIEW_ROWS = 8
+PREVIEW_INTERVAL = .4
 
 
 @dataclass(frozen=True)
@@ -68,8 +73,27 @@ def identify(source, path, item, signature):
     item.revision = digest(repr(signature))
 
 
+def parse_session(job):
+    (source, path), signature = job
+    try:
+        size, ns, _ = signature[0]
+        if source.client == "ag":
+            item = read_ag(path, signature)
+        else:
+            item = read_jsonl(source.client, path, size, ns // 10**9)
+            if version(path) != signature:
+                raise OSError("snapshot changed")
+        identify(source, path, item, signature)
+        return item
+    except Exception:
+        # Do not pass exceptions containing private paths or content over IPC.
+        return None
+
+
 class Vault:
-    def __init__(self, roots=None, demo=None, state_home=None):
+    def __init__(self, roots=None, demo=None, state_home=None, *, workers=1):
+        self.workers = workers
+        self.progress = None
         self.roots = sources() if roots is None else roots
         self.cache = {}
         self.records = {s.key: s for s in demo or []}
@@ -94,7 +118,7 @@ class Vault:
                 self.scan()
             except Exception:
                 # No exception text: errors can include absolute paths or record content.
-                self.failed = True
+                pass
             self.wake.wait(10)
 
     def stop(self):
@@ -103,20 +127,44 @@ class Vault:
 
     def scan(self):
         with self.scan_lock:
-            self.scanning = True
+            if self.stopped.is_set():
+                return
+            with self.lock:
+                self.scanning = True
             try:
-                if not self.demo:
+                if self.demo:
+                    with self.lock:
+                        self.synced = int(time.time())
+                else:
                     self.state.reload()
                     self._rebuild()
-                self.synced = int(time.time())
-                self.failed = False
+            except Exception:
+                with self.lock:
+                    self.failed = True
+                raise
             finally:
-                self.scanning = False
+                with self.lock:
+                    self.scanning = False
+                    if not self.synced and self.progress:
+                        # A cancelled or failed startup never commits a preview.
+                        self.records, self.info, self.chains = {}, {}, {}
+                        self.progress = None
+                        self.report = {key: dict(folders=0, skipped=0) for key in CLIENTS}
 
     def _rebuild(self):
+        cold = not self.synced
         cache = {}
+        jobs = []
         indexes = {}
         report = {key: dict(folders=0, skipped=0) for key in CLIENTS}
+
+        def skip(key):
+            report[key[0].client]["skipped"] += 1
+            if previous := self.cache.get(key):
+                cache[key] = (None, stale(previous[1]))
+            else:
+                cache.pop(key, None)
+
         for source in self.roots:
             if self.stopped.is_set():
                 return
@@ -144,38 +192,66 @@ class Vault:
                 if self.stopped.is_set():
                     return
                 key = (source, path)
-                previous, item = self.cache.get(key, (None, None))
                 try:
                     signature = version(path)
-                    if signature != previous:
-                        size, ns, _ = signature[0]
-                        if client == "ag":
-                            item = read_ag(path, signature)
-                        else:
-                            item = read_jsonl(client, path, size, ns // 10**9)
-                            if version(path) != signature:
-                                raise OSError("snapshot changed")
-                        identify(source, path, item, signature)
-                    cache[key] = (signature, item)
-                except Exception:
-                    stats["skipped"] += 1
-                    if previous_item := self.cache.get(key):
-                        cache[key] = (None, stale(previous_item[1]))
+                except (OSError, ValueError):
+                    skip(key)
+                    continue
+                previous = self.cache.get(key)
+                if previous and signature == previous[0]:
+                    cache[key] = previous
+                else:
+                    # Reserve discovery order so equal-ranked archive copies
+                    # never depend on which worker happens to finish first.
+                    cache[key] = None
+                    jobs.append((key, signature))
+
+        if cold:
+            # Include activity recorded only in a SQLite WAL.
+            jobs.sort(key=lambda job: max(part[1] for part in job[1]), reverse=True)
+        workers = self.workers if cold else 1
+        # Send the first verified result and then a screenful promptly.
+        # Throttle subsequent regrouping and never publish a partial refresh.
+        next_preview = 0
+        for done, ((key, signature), item) in enumerate(
+                parse_jobs(jobs, parse_session, workers, self.stopped), 1):
+            if self.stopped.is_set():
+                return
+            if item is None:
+                skip(key)
+            else:
+                cache[key] = (signature, item)
+            if cold and done < len(jobs) and item is not None:
+                if done == PREVIEW_ROWS or time.monotonic() >= next_preview:
+                    self._publish(cache, indexes, report, dict(done=done, total=len(jobs)))
+                    next_preview = time.monotonic() + PREVIEW_INTERVAL
+        if not self.stopped.is_set():
+            self._publish(cache, indexes, report)
+
+    def _publish(self, cache, indexes, report, progress=None):
         by_key, names, ranks = {}, {}, {}
-        for (source, _), (signature, item) in cache.items():
+        for (source, _), entry in cache.items():
+            if entry is None:
+                continue
+            signature, item = entry
             rank = (not item.stale, item.last, not item.partial, signature[0][1] if signature else 0)
             if item.key not in ranks or ranks[item.key] < rank:
                 ranks[item.key] = rank
                 by_key[item.key] = item
                 if item.origin:
                     names[item.key] = indexes.get(source.root.parent, {}).get(item.origin, "")
-        if self.stopped.is_set():
-            return
         info, chains = organize(by_key, names)
-        self.cache = cache
         with self.lock:
-            self.records, self.report = by_key, report
+            if self.stopped.is_set():
+                return
+            self.records = by_key
+            self.report = {client: stats.copy() for client, stats in report.items()}
             self.info, self.chains = info, chains
+            self.progress = progress
+            self.failed = False
+            if progress is None:
+                self.cache = cache
+                self.synced = int(time.time())
 
     def _row(self, s, now, info):
         row = s.summary(now)
@@ -192,13 +268,15 @@ class Vault:
         now = int(time.time())
         with self.lock:
             records, report, info = self.records, self.report, self.info
+            synced, progress, failed = self.synced, self.progress, self.failed
+            scanning = (self.scanning or self.wake.is_set()) and not self.stopped.is_set()
         words = [x.encode("utf-8", "replace") for x in q.casefold().split()]
         rows = [self._row(s, now, info) if local else s.summary(now) for s in records.values()
                 if not words or s.matches(words, info[s.key]["title"])]
         rows.sort(key=lambda r: (-r["last"], r["id"]))
         counts = Counter(s.client for s in records.values())
         return dict(rows=rows, now=now, report=report, counts=counts, demo=self.demo,
-                    synced=self.synced, scanning=self.scanning or self.wake.is_set(), failed=self.failed,
+                    synced=synced, scanning=scanning, failed=failed, progress=progress,
                     clients=CLIENTS, states=STATES, signals=SIGNALS, events=EVENTS,
                     stateUnavailable=self.state.unavailable)
 

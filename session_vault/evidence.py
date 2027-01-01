@@ -55,8 +55,8 @@ def describe(name, raw):
                 paths.append(content)
             elif not key:
                 paths.extend(a or b for a, b in PATCH.findall(content.replace("\\n", "\n")))
-    return (name or "工具", [clean(x) for x in commands[:12] if clean(x)],
-            [clean(x)[:500] for x in paths[:60] if clean(x)])
+    return (name or "工具", [value for x in commands[:12] if (value := clean(x))],
+            [value[:500] for x in paths[:60] if (value := clean(x))])
 
 
 class Tools:

@@ -7,7 +7,7 @@ const state = {view:'all', client:'', project:'', asc:false, paused:false, sourc
 const names = {all:'会话总览', timeline:'时间线', health:'需关注', ignored:'已忽略'}
 const icons = {all:'grid',timeline:'clock',health:'heart',ignored:'undo'}
 let db, detail, timer, searchTimer, listVersion=0, detailVersion=0, cacheKey='', toastTimer
-let privateQuery=''
+let privateQuery='', pinned=false
 const protectedPreview=history.state?.share===true && !location.hash
 const key = location.hash.slice(1) || sessionStorage.getItem('session-vault') || ''
 if (key) {
@@ -34,7 +34,8 @@ function notify(text) {
 function sync() {
   if (!db) return
   const status = db.failed ? '扫描失败' : state.paused ? '已暂停' :
-    db.scanning ? '正在扫描' : '已同步 '+time(db.synced)
+    db.progress ? `正在扫描 ${db.progress.done}/${db.progress.total} 个文件` :
+    db.scanning || !db.synced ? '正在扫描' : '已同步 '+time(db.synced)
   $('sync').textContent=(db.demo?'合成演示 · ':'')+status
   const label = state.paused?'恢复自动刷新':'暂停自动刷新'
   $('pause').title=label
@@ -44,7 +45,10 @@ function sync() {
 
 function schedule() {
   clearTimeout(timer)
-  if (!state.paused && !state.share) timer=setTimeout(()=>load(),db?.scanning?1200:10000)
+  if (state.paused || state.share) return
+  const startup=db && !db.synced && !db.failed
+  const delay=startup ? (db.progress?450:150) : (db?.scanning?1200:10000)
+  timer=setTimeout(()=>load(),delay)
 }
 
 async function load(refresh=false) {
@@ -56,9 +60,12 @@ async function load(refresh=false) {
     if (version!==listVersion || state.share || q!==$('q').value.trim()) return
     if ($('status').options.length===1) $('status').insertAdjacentHTML('beforeend',Object.entries(data.states)
       .map(([id,label])=>`<option value="${id}">${label}</option>`).join(''))
+    // Follow the newest result while the initial set grows, until the
+    // user chooses a session or starts interacting with its report.
+    const followNewest=db?.progress && !pinned
     db=data
     sync()
-    render()
+    render(followNewest)
   } catch(err) {
     if (version!==listVersion) return
     $('sync').textContent='连接失败'
@@ -132,7 +139,7 @@ function projectHTML(id,rows) {
   return html
 }
 
-function render() {
+function render(followNewest=false) {
   if (!db || state.share) return
   const clientRows=db.rows.filter(r=>!state.client||r.client===state.client)
   const projects=group(clientRows,r=>r.projectId)
@@ -147,8 +154,11 @@ function render() {
   const rows=lists[state.view].filter(r=>(!status||r.state===status)&&(!days||r.last>=db.now-days*86400))
   if (state.asc) rows.reverse()
   $('view').textContent=names[state.view]
-  $('total').textContent=rows.length+' 条'
-  if (!rows.some(r=>r.id===state.selected)) {
+  const building=!db.synced && !db.failed
+  const suffix=building ? (state.paused?' · 部分结果':' · 索引中') : ''
+  $('total').textContent=rows.length+' 条'+suffix
+  if ((followNewest && state.selected!==rows[0]?.id) || !rows.some(r=>r.id===state.selected)) {
+    pinned=false
     state.selected=rows[0]?.id || ''
     state.source=false
     cacheKey=''
@@ -156,7 +166,10 @@ function render() {
   const html=state.view==='timeline'
     ?Array.from(group(rows,r=>date(r.last)),([day,items])=>`<div class="group">${day}</div>`+items.map(r=>rowHTML(r)).join('')).join('')
     :Array.from(group(rows,r=>r.projectId),([id,items])=>projectHTML(id,items)).join('')
-  const empty=db.scanning&&!db.synced?'正在建立只读索引…':db.failed?'扫描失败，请检查数据源':state.view==='health'?'当前范围内暂无提醒':'当前范围内没有会话'
+  let empty=state.view==='health'?'当前范围内暂无提醒':'当前范围内没有会话'
+  if (db.failed) empty='扫描失败，请检查数据源'
+  else if (building && state.paused) empty='已暂停刷新，恢复后查看剩余结果'
+  else if (building) empty=db.progress?'已读取的会话中暂无匹配，正在扫描其余文件…':'正在建立只读索引…'
   update($('list'),html||`<div class="empty">${empty}</div>`)
   if (!state.selected) {
     detail=null; ++detailVersion
@@ -227,6 +240,7 @@ function changeMode(share) {
     $('q').value=''
     for (const id of ['views','projects','clients','list']) update($(id),'')
     $('total').textContent=''
+    $('sync').textContent=''
     db={clients:db.clients,signals:db.signals,states:db.states}
     loadDetail()
   } else {
@@ -289,6 +303,7 @@ async function action(name,id) {
       return render()
     }
     case 'select': {
+      pinned=true
       if (!db.rows.some(r=>r.id===id) || !$('list').querySelector('[data-action="select"][data-id="'+id+'"]')) {
         const target=detail?.chain.find(r=>r.id===id)
         if (target) {
@@ -351,6 +366,9 @@ async function action(name,id) {
   render()
 }
 
+for (const event of ['pointerdown','focusin','wheel']) {
+  $('report').addEventListener(event,()=>{pinned=true},{passive:true})
+}
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-action]')
   if (el) action(el.dataset.action,el.dataset.id).catch(err=>notify(err.message==='409'
@@ -366,7 +384,7 @@ $('q').oninput=()=>{
 }
 $('pause').onclick=()=>{
   state.paused=!state.paused
-  if (state.paused) {++listVersion;clearTimeout(timer)} else load()
+  if (state.paused) {++listVersion;clearTimeout(timer);render()} else load()
   sync()
 }
 $('refresh').onclick=()=>{load(true);if(state.paused) setTimeout(()=>load(),1600)}

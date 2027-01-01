@@ -79,6 +79,26 @@ class Antigravity(unittest.TestCase):
                     conn.close()
                     self.path.unlink()
 
+    def test_parallel_startup_with_live_wal_and_invalid_sibling(self):
+        from unittest.mock import patch
+
+        writer = self.create(wal=True)
+        try:
+            (self.root / "invalid.db").write_bytes(b"invalid")
+            before = snapshot(self.root)
+            vault = Vault(self.v.roots, state_home=self.root / "app", workers=2)
+            with patch("session_vault.parallel.MIN_FILES", 2):
+                vault.scan()
+            self.assertEqual(snapshot(self.root), before)
+            self.assertEqual(vault.report["ag"], {"folders": 1, "skipped": 1})
+            row, = vault.query("synthetic-query", local=True)["rows"]
+            self.assertEqual(row["turns"], 1)
+            self.assertNotIn("synthetic-query", vault.detail(row["id"])["markdown"])
+            self.assertTrue(vault.synced)
+            self.assertIsNone(vault.progress)
+        finally:
+            writer.close()
+
     def test_error_and_unrecognized_database(self):
         conn = self.create()
         conn.execute("INSERT INTO steps VALUES (3,132,7,?, ?,NULL)", (b"hidden",self.meta))
