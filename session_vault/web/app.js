@@ -36,8 +36,9 @@ function sync() {
   const status = db.failed ? '扫描失败' : state.paused ? '已暂停' :
     db.progress ? `正在扫描 ${db.progress.done}/${db.progress.total} 个文件` :
     db.scanning || !db.synced ? '正在扫描' : '已同步 '+time(db.synced)
-  $('sync').textContent=(db.demo?'合成演示 · ':'')+status
+  setText($('sync'),(db.demo?'合成演示 · ':'')+status)
   const label = state.paused?'恢复自动刷新':'暂停自动刷新'
+  if ($('pause').title===label) return
   $('pause').title=label
   $('pause').setAttribute('aria-label',label)
   $('pause').innerHTML=icon(state.paused?'play':'pause')
@@ -79,12 +80,82 @@ async function load(refresh=false) {
   }
 }
 
+function setText(el,text) {
+  if (el.textContent!==text) el.textContent=text
+}
+
+// Keys are scoped to one parent. Reuse unchanged rows, controls and text
+// nodes so focus, selections and measured heights survive a background scan.
+function nodeKey(node) {
+  if (node.nodeType!==Node.ELEMENT_NODE) return ''
+  const {key,fold,action,id}=node.dataset
+  return key || fold || node.id || (action ? action+':'+(id||'') : '')
+}
+
+function patchChildren(parent,source) {
+  const keyed=new Map()
+  for (const el of parent.children) {
+    const key=nodeKey(el)
+    if (key) keyed.set(key,el)
+  }
+  const wanted=new Set([...source.children].map(nodeKey).filter(Boolean))
+  let cursor=parent.firstChild
+  for (const fresh of [...source.childNodes]) {
+    const key=nodeKey(fresh)
+    const old=key?keyed.get(key):cursor
+    if (!old || old.nodeName!==fresh.nodeName || nodeKey(old)!==key) {
+      parent.insertBefore(fresh,cursor)
+      continue
+    }
+    // Remove vanished siblings (e.g. a resolved warning) in place. Moving
+    // the whole timeline around them would detach the focused summary.
+    while (cursor && cursor!==old && !wanted.has(nodeKey(cursor))) {
+      const next=cursor.nextSibling
+      cursor.remove()
+      cursor=next
+    }
+    if (old!==cursor) {
+      if (parent.moveBefore) parent.moveBefore(old,cursor)
+      else {
+        const focus=old.contains(document.activeElement)?document.activeElement:null
+        parent.insertBefore(old,cursor)
+        focus?.focus({preventScroll:true})
+      }
+    }
+    cursor=old.nextSibling
+    if (old.isEqualNode(fresh)) continue
+    if (old.nodeType===Node.TEXT_NODE) {
+      old.data=fresh.data
+      continue
+    }
+    // An open disclosure is user state, absent from generated markup.
+    if (old.localName==='details' && old.open) fresh.open=true
+    for (const name of old.getAttributeNames()) {
+      if (!fresh.hasAttribute(name)) old.removeAttribute(name)
+    }
+    for (const {name,value} of fresh.attributes) {
+      if (old.getAttribute(name)!==value) old.setAttribute(name,value)
+    }
+    patchChildren(old,fresh)
+  }
+  while (cursor) {
+    const next=cursor.nextSibling
+    cursor.remove()
+    cursor=next
+  }
+}
+
+function patchHTML(el,html) {
+  const template=document.createElement('template')
+  template.innerHTML=html
+  patchChildren(el,template.content)
+}
+
 function update(el,html) {
   if (el._last===html) return
-  const focus=el.contains(document.activeElement)?document.activeElement:null
+  if (!html || !el._last) el.innerHTML=html
+  else patchHTML(el,html)
   el._last=html
-  el.innerHTML=html
-  if (focus?.dataset.id) el.querySelector('[data-id="'+focus.dataset.id+'"]')?.focus({preventScroll:true})
 }
 
 function group(items, field) {
@@ -106,7 +177,7 @@ function rowHTML(row,chain=false,open=false,nested=false,size=0) {
   const title=chain?row.mainTitle:row.title
   const selected=row.id===state.selected
   const when=date(row.last)===date(db.now)?time(row.last):date(row.last).slice(5)+' '+time(row.last)
-  return `<div class="entry ${selected?'selected':''} ${nested?'nested':''}">
+  return `<div data-key="${nested?'leg':'row'}-${row.id}" class="entry ${selected?'selected':''} ${nested?'nested':''}">
     <button data-action="select" data-id="${row.id}" class="record" aria-pressed="${selected}">
       <span class="line meta"><i class="${row.client}">${icon(row.client,15)}</i>
         ${nested?'第 '+row.position+' 棒':db.clients[row.client]} ${badge(row,db)}
@@ -153,10 +224,10 @@ function render(followNewest=false) {
   const days=+$('range').value, status=$('status').value
   const rows=lists[state.view].filter(r=>(!status||r.state===status)&&(!days||r.last>=db.now-days*86400))
   if (state.asc) rows.reverse()
-  $('view').textContent=names[state.view]
+  setText($('view'),names[state.view])
   const building=!db.synced && !db.failed
   const suffix=building ? (state.paused?' · 部分结果':' · 索引中') : ''
-  $('total').textContent=rows.length+' 条'+suffix
+  setText($('total'),rows.length+' 条'+suffix)
   if ((followNewest && state.selected!==rows[0]?.id) || !rows.some(r=>r.id===state.selected)) {
     pinned=false
     state.selected=rows[0]?.id || ''
@@ -164,7 +235,7 @@ function render(followNewest=false) {
     cacheKey=''
   }
   const html=state.view==='timeline'
-    ?Array.from(group(rows,r=>date(r.last)),([day,items])=>`<div class="group">${day}</div>`+items.map(r=>rowHTML(r)).join('')).join('')
+    ?Array.from(group(rows,r=>date(r.last)),([day,items])=>`<div class="group" data-key="day-${day}">${day}</div>`+items.map(r=>rowHTML(r)).join('')).join('')
     :Array.from(group(rows,r=>r.projectId),([id,items])=>projectHTML(id,items)).join('')
   let empty=state.view==='health'?'当前范围内暂无提醒':'当前范围内没有会话'
   if (db.failed) empty='扫描失败，请检查数据源'
@@ -173,48 +244,67 @@ function render(followNewest=false) {
   update($('list'),html||`<div class="empty">${empty}</div>`)
   if (!state.selected) {
     detail=null; ++detailVersion
-    $('report').innerHTML='<div class="empty">'+empty+'</div>'
+    const placeholder=$('report').querySelector(':scope > .empty')
+    if (placeholder?.textContent!==empty) $('report').innerHTML='<div class="empty">'+empty+'</div>'
     document.body.classList.remove('reading')
     return
   }
   const current=rows.find(r=>r.id===state.selected)
-  const next=[current.id,current.revision,current.last,current.state,current.ignored,current.calls,current.title,
-    current.used,current.compactions,current.errors,current.chainSize,current.flags.join()].join('/')
+  // The row includes the chain revision as well as clock-dependent health
+  // and review state. A scan timestamp alone does not invalidate a report.
+  const next=JSON.stringify(current)
   if (cacheKey!==next) {
     cacheKey=next
-    loadDetail()
+    loadDetail(current)
   }
 }
 
-async function loadDetail() {
+async function loadDetail(current) {
   const version=++detailVersion
   const id=state.selected, mode=state.share?'share':'local'
-  const keep=detail?.row.id===id && !state.share
-  const scroll=keep?$('story')?.scrollTop:0
-  const expanded=keep?[...$('report').querySelectorAll('details[open]')].map(el=>el.dataset.fold):[]
-  detail=null
-  $('report').innerHTML='<div class="empty">正在读取战报…</div>'
+  // Never retain private content across a mode/selection change or when
+  // the scanner has rejected the current snapshot.
+  const keep=current && !state.share && detail?.row.id===id && !current.flags.includes('stale')
+  if (!keep) {
+    detail=null
+    $('report').innerHTML='<div class="empty">正在读取战报…</div>'
+  }
+  let data
   try {
-    const data=await api('detail',{id,mode})
-    if (version!==detailVersion) return
+    data=await api('detail',{id,mode})
+    if (version!==detailVersion || id!==state.selected) return
     detail=data
-    paint()
+    paint(keep)
+    ++detailVersion // invalidate copy/save callbacks started during the fetch
     if (state.share) $('report').querySelector('[data-action=local]')?.focus({preventScroll:true})
-    for (const el of $('report').querySelectorAll('details')) {
-      if (expanded.includes(el.dataset.fold)) el.open=true
-    }
-    $('story').scrollTop=scroll||0
-  } catch {
-    if (version!==detailVersion) return
+  } catch (err) {
+    if (version!==detailVersion || id!==state.selected) return
     cacheKey=''
+    if (!data && keep && (err instanceof TypeError || Number(err.message)>=500)) {
+      notify('战报更新失败，仍显示上次快照')
+      return
+    }
     detail=null
     $('report').innerHTML='<div class="empty">会话已变化或不可用。'+
       button(state.share?'local':'retry',state.share?'返回本机':'重新加载','rotate')+'</div>'
   }
 }
 
-function paint() {
-  $('report').innerHTML=report(detail,db,state)
+function paint(keep=false) {
+  const root=$('report'), story=$('story')
+  const html=report(detail,db,state)
+  if (!keep || !story) {
+    root.innerHTML=html
+    return
+  }
+  // Capture at commit time: the reader may have scrolled or opened a
+  // disclosure while waiting. The newest events are inserted at the top.
+  const top=story.getBoundingClientRect().top
+  const anchor=story.scrollTop>0 && [...story.querySelectorAll('.paper > :not(.timeline), article')]
+    .find(el=>el.getBoundingClientRect().bottom>top)
+  const before=anchor && anchor.getBoundingClientRect().top
+  patchHTML(root,html)
+  if (anchor?.isConnected) story.scrollTop+=anchor.getBoundingClientRect().top-before
 }
 
 function changeMode(share) {
@@ -317,17 +407,21 @@ async function action(name,id) {
           }
         }
       }
+      const wasSource=state.source
       state.selected=id; state.source=false
       document.body.classList.add('reading')
       render()
-      if (detail?.row.id===id) paint()
+      if (wasSource && detail?.row.id===id) paint()
       return
     }
     case 'back': return document.body.classList.remove('reading')
     case 'local': case 'share': return changeMode(name==='share')
     case 'retry': return loadDetail()
     case 'reload': return load()
-    case 'visual': case 'source': state.source=name==='source'; return paint()
+    case 'visual': case 'source':
+      if (state.source===(name==='source')) return
+      state.source=name==='source'
+      return paint()
     case 'folder': await api('folder',{id:state.selected}); return
     case 'ignore': case 'restore':
       await api('review',{id:state.selected,incident:detail.row.incident,ignore:name==='ignore'})

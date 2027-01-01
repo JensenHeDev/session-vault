@@ -1,10 +1,44 @@
+<p align="center">
+  <strong>简体中文</strong> &nbsp;|&nbsp; <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  <img src="assets/session-vault-demo.png" width="100%" alt="Session Vault · 本地多客户端只读 AI 会话工作台（合成演示数据）">
+</p>
+
+<p align="center">
+  <a href="https://github.com/JensenHeDev/session-vault/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/JensenHeDev/session-vault?color=10b981"></a>
+  <a href="https://github.com/JensenHeDev/session-vault"><img alt="Windows Rust + WebView2" src="https://img.shields.io/badge/Windows-Rust%20%2B%20WebView2-0d9488"></a>
+  <a href="https://github.com/JensenHeDev/session-vault"><img alt="Strict Read-Only" src="https://img.shields.io/badge/Source-Strict%20Read--Only-0f766e"></a>
+  <a href="https://github.com/JensenHeDev/session-vault/blob/main/LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-516173"></a>
+</p>
+
+<p align="center">
+  <a href="#启动"><strong>快速上手</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/JensenHeDev/session-vault/releases/tag/v0.2.0"><strong>下载 v0.2.0</strong></a> &nbsp;·&nbsp;
+  <a href="#工作台">工作台能力</a> &nbsp;·&nbsp;
+  <a href="#来源与读取边界">来源与边界</a> &nbsp;·&nbsp;
+  <a href="#本机数据与隐私">隐私与安全</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">版本变更</a> &nbsp;·&nbsp;
+  <a href="LICENSE">MIT</a>
+</p>
+
 # Session Vault v0.2
 
-在一个本机工作台查看 Codex / Orca、Claude Code 和 Antigravity 会话，按项目复盘、检查异常、接续下一窗。对客户端存储保持只读。MIT 许可。
+在一个本机工作台查看 **Codex / Orca**、**Claude Code** 和 **Antigravity** 会话，按项目复盘、检查异常、接续下一窗。对客户端存储严格只读，MIT 许可。
+
+> 上方界面截图使用 `--demo` 合成演示数据生成，不含任何真实会话或本机路径。
 
 ## 启动
 
-Windows 双击 [start-session-vault.cmd](start-session-vault.cmd)，默认启动 Rust 桌面端。程序使用系统的 Microsoft Edge WebView2 Runtime，界面资源已编入可执行文件。已有 `target\release\session-vault.exe` 时脚本直接运行它，无需 Python、pip 或 Rust 工具链。正常关窗会停止扫描和回环服务、释放内存索引，并清理本次 WebView2 临时配置。
+**Windows 单文件版**可直接双击 `SessionVault.exe` 进入桌面端，不弹出控制台。只需系统安装 Microsoft Edge WebView2 Runtime，无需 Python、Rust 或仓库目录。窗口关闭后会停止扫描和回环服务、释放内存索引，并清理本次 WebView2 临时配置。
+
+普通构建会同时生成两个入口，共用同一套索引和界面代码。
+
+- `target\release\session-vault-desktop.exe` 是独立桌面版。单独复制这个文件即可分发，可重命名为 `SessionVault.exe`。要只看合成会话，运行 `.\SessionVault.exe --demo`。
+- `target\release\session-vault.exe` 保留命令行参数和无参数的本机服务模式。仓库内双击 [start-session-vault.cmd](start-session-vault.cmd) 会用 `--desktop` 启动它。
+
+网页资源和图标均已嵌入两个程序。`session_vault/mark.ico` 由 [原始标识](session_vault/web/mark.svg) 生成，包含 16 到 256 像素的 12 种尺寸。标题栏与任务栏分别加载内嵌的小图标和大图标。
 
 如果缺少可执行文件，脚本会先运行 `cargo build --release --locked -j 3`。从源码编译需要当前稳定版 Rust（Windows MSVC 工具链，含 Cargo）、Visual Studio Build Tools 的“使用 C++ 的桌面开发”工作负载和 Windows SDK。首次构建需能获取 Cargo.lock 锁定的依赖，SQLite 随程序编译。更新 Rust 代码或 Web 资源后，请先关窗，再在仓库根目录手动重建，脚本不会检查源码时间。
 
@@ -16,7 +50,7 @@ Windows 双击 [start-session-vault.cmd](start-session-vault.cmd)，默认启动
 | 打开默认浏览器 | `.\target\release\session-vault.exe --open` |
 | 只读检查本机来源，输出计数后退出 | `.\target\release\session-vault.exe --check` |
 
-桌面端自动分配 IPv4 回环端口。浏览器模式默认使用 8765，冲突时添加 `--port 8766`，按 Ctrl+C 结束。桌面端及 `--open` 每次启动生成临时访问凭证。直接运行不带参数的可执行文件或 `python -B -m session_vault` 可手动访问 <http://127.0.0.1:8765/>，这种模式没有临时凭证，仅限可信的个人设备。
+桌面端自动分配 IPv4 回环端口。浏览器模式默认使用 8765，冲突时添加 `--port 8766`，按 Ctrl+C 结束。桌面端及 `--open` 每次启动生成临时访问凭证。直接运行不带参数的命令行版 `session-vault.exe` 或 `python -B -m session_vault` 可手动访问 <http://127.0.0.1:8765/>，这种模式没有临时凭证，仅限可信的个人设备。
 
 ### Python 兼容入口
 
@@ -41,7 +75,7 @@ Rust 解析队列按主库大小加两倍 WAL 大小估算每个数据库的开�
 - **本机复盘**展示真实标题，缺少独立标题时截取首条请求，再缺失时显示固定主题。目录按钮仅尝试打开记录中已存在的本地目录，拒绝文件、网络路径、链接与联接。对话最近在前，展开执行记录可看命令和改动，错误单列。文件列表基于可识别的工具结果，无法覆盖任意脚本产生的修改。交接摘要从最近请求、回复、文件、命令与错误整理，未自动验证执行结果。
 - **对外分享**切换到独占预览，服务器只用固定主题、状态、计数、时间和规则生成摘要。项目、标题、标识、正文、文件、命令和错误原文不进入分享详情。切换时清空页面中的本机列表、搜索内容与弹窗，重载页面后保持遮蔽。按 Esc 或点击返回本机会重新显示私密信息。时间和主题仍可能有辨识性。复制与导出均使用当前版本，若预览内容已变或快照滞后，需刷新确认后再保存。
 - **需关注**包含明确错误、待用户处理、疑似卡死和仍在运行的高水位会话。已完成、空闲、主动刹车与历史风险保留体检信息。可对异常或疑似卡死点击“已核对，忽略”，从“已忽略”恢复。忽略仅针对该次记录，后续活动改变异常指纹会再次提醒。演示模式忽略操作仅在内存生效。
-- **只读数据源**提供来源统计和近 24 小时活动。每 10 秒复扫，暂停刷新只冻结界面。没有恢复会话、发消息或执行日志命令的能力。
+- **只读数据源**提供来源统计和近 24 小时活动。每 10 秒复扫，暂停刷新只冻结界面。同一会话更新时可继续阅读，新增消息不会重置已展开的记录和阅读位置。切换会话、进入分享预览或来源校验失效时会清除旧战报。没有恢复会话、发消息或执行日志命令的能力。
 
 ## 来源与读取边界
 
@@ -75,7 +109,7 @@ Rust 解析队列按主库大小加两倍 WAL 大小估算每个数据库的开�
 | Rust 格式与静态检查 | `cargo fmt --all -- --check` 和 `cargo clippy --locked --release --all-targets --all-features -j 3 -- -D warnings` |
 | Rust 合成回归，跳过本机来源对照 | `cargo test --locked --release -j 3` |
 | Python 合成回归 | `python -B -m unittest discover` |
-| Python 桌面交互与首屏，使用上面的虚拟环境 | `.venv\Scripts\python.exe -B -m tests.desktop_smoke` 和 `.venv\Scripts\python.exe -B -m tests.desktop_startup` |
+| Python 桌面交互与首屏，使用上面的虚拟环境 | `.venv\Scripts\python.exe -B -m tests.desktop_smoke`、`.venv\Scripts\python.exe -B -m tests.desktop_startup` 和 `.venv\Scripts\python.exe -B -m tests.desktop_refresh` |
 
 **普通版关窗验收**使用 Windows PowerShell 的 UI Automation 和测试专用的 psutil。后者只装在被忽略的构建目录，应用运行时无需安装。
 
@@ -83,15 +117,18 @@ Rust 解析队列按主库大小加两倍 WAL 大小估算每个数据库的开�
 python -m pip install --target target/bench-deps psutil
 cargo build --release --locked -j 3
 python -B -m tests.native_launcher
+python -B -m tests.native_launcher --standalone target/release/session-vault-desktop.exe
 ```
 
-测试通过默认脚本打开两个独立的可见窗口，分别使用隔离的合成会话和空来源。第一轮等到“已同步”、会话标题和详情中的“复制交接”按钮可见，再发送 `WM_CLOSE`。第二轮显示空列表后，保留一个未传完的本机请求并发送系统关窗命令。两轮均要求应用在 5 秒内正常退出，另行核对 WebView2 子进程退出、临时配置清理、原端口可重新绑定以及来源未被改写。最后检查普通版拒绝 `--probe`。超时后的清理不计通过。
+`--standalone` 可传入实际分发的 EXE 路径。测试从临时目录无参数启动，向隔离的合成来源追加一条回复，等待自动刷新后在右侧读到新回复。两种入口均检查文件图标资源、标题栏与任务栏图标句柄。`tests.desktop_refresh` 在 WebView2 中延迟详情响应，核对滚动锚点、键盘焦点、同秒记录的展开状态、Markdown、快照失效与恢复、分享隔离。
+
+无参数测试通过默认脚本打开两个独立的可见窗口，分别使用隔离的合成会话和空来源。第一轮等到“已同步”、会话标题和详情中的“复制交接”按钮可见，再发送 `WM_CLOSE`。第二轮显示空列表后，保留一个未传完的本机请求并发送系统关窗命令。两轮均要求应用在 5 秒内正常退出，另行核对 WebView2 子进程退出、临时配置清理、原端口可重新绑定以及来源未被改写。最后检查普通版拒绝 `--probe`。超时后的清理不计通过。
 
 **可选桌面探针**在隐藏窗口用合成数据验证接力链、暂停恢复、分享隔离、导出和忽略恢复。测试将导出写到临时目录。探针构建会替换同一路径的程序，结束后必须重新构建普通版，直接双击脚本会复用现有文件。
 
 ```powershell
 try {
-    cargo build --release --locked --features desktop-probe -j 3
+    cargo build --release --locked --features desktop-probe --bin session-vault -j 3
     if ($LASTEXITCODE -ne 0) { throw "Probe build failed" }
     python -B -m tests.native_launcher --probe-demo
     if ($LASTEXITCODE -ne 0) { throw "Probe failed" }

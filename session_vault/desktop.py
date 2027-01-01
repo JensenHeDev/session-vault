@@ -39,4 +39,4 @@ def launch(url, on_ready=None, *, state):
                                    text_select=True)
     with private_profile(state) as profile:
         webview.start(on_ready, window, gui="edgechromium", private_mode=True,
-                      storage_path=profile, debug=False)
+                      storage_path=profile, debug=False, icon=str(Path(__file__).with_name("mark.ico")))

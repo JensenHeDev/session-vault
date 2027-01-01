@@ -1,11 +1,12 @@
 use crate::snapshot::Result;
 use std::path::Path;
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     platform::run_return::EventLoopExtRunReturn,
-    window::WindowBuilder,
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Icon, WindowBuilder},
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, ICoreWebView2_19,
@@ -16,7 +17,15 @@ use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
 pub fn launch(url: &str, profile: &Path, probe: bool, demo: bool) -> Result<()> {
     let mut events = EventLoop::new();
+    // Resource 1 is the multi-resolution icon embedded by build.rs.
+    let scale = events.primary_monitor().map_or(1., |m| m.scale_factor());
+    let small = LogicalSize::new(16., 16.).to_physical(scale);
     let window = WindowBuilder::new()
+        .with_window_icon(Some(Icon::from_resource(1, Some(small))?))
+        .with_taskbar_icon(Some(Icon::from_resource(
+            1,
+            Some(PhysicalSize::new(256, 256)),
+        )?))
         .with_title("Session Vault")
         .with_visible(!probe)
         .with_inner_size(LogicalSize::new(1400., 900.))

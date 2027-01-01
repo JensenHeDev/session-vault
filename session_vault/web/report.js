@@ -70,16 +70,23 @@ function timeline(d) {
       tail.commands+=kind==='command'
     } else rows.push({at,kind,text})
   }
-  return rows.reverse().map(({at,kind,text,items,calls,files,commands},i)=>{
-    const body=kind==='batch'?`<details data-fold="batch-${at}-${i}">
+  // Count ties in source order. Prepending the latest activity on screen
+  // must not renumber existing records, even for events in the same second.
+  const counts=new Map()
+  return rows.map(({at,kind,text,items,calls,files,commands})=>{
+    const group=kind+'-'+at
+    const index=counts.get(group)||0
+    counts.set(group,index+1)
+    const key=group+'-'+index
+    const body=kind==='batch'?`<details data-fold="${key}">
       <summary>执行记录 · ${[calls&&calls+' 次调用',commands&&commands+' 条命令',files&&files+' 处改动'].filter(Boolean).join(' · ')}
         ${icon('down',15)}</summary>
       ${items.map(([ts,k,t])=>`<div class="log ${k}"><time>${time(ts)}</time><span>${d.labels[k]}</span><code>${esc(t)}</code></div>`).join('')}
       </details>`:`<div class="line"><b>${kind==='round'?'轮次概况':d.labels[kind]}</b><time>${date(at)} · ${time(at)}</time></div>
-      ${text.length>330?`<details data-fold="text-${at}-${i}"><summary><span class="snippet">${esc(text.slice(0,170))}…</span>
+      ${text.length>330?`<details data-fold="text-${key}"><summary><span class="snippet">${esc(text.slice(0,170))}…</span>
       <small>展开内容 ${icon('down',14)}</small></summary><p>${esc(text)}</p></details>`:`<p>${esc(text)}</p>`}`
-    return `<article class="${kind}"><i>${icon(symbols[kind]||'terminal',15)}</i><div>${body}</div></article>`
-  }).join('') || '<p>没有可展示的对话或执行记录。</p>'
+    return `<article class="${kind}" data-key="${key}"><i>${icon(symbols[kind]||'terminal',15)}</i><div>${body}</div></article>`
+  }).reverse().join('') || '<p>没有可展示的对话或执行记录。</p>'
 }
 
 function localContent(d) {
@@ -87,7 +94,7 @@ function localContent(d) {
     (d.files.length?`<details class="block" data-fold="files">
       <summary>${icon('file')}<b>改动文件</b><span>${d.files.length} 个 · 按工具结果推断</span>${icon('down',16)}</summary>
       <pre>${esc(d.files.join('\n'))}</pre></details>`:'')+
-    `<div class="handoff"><details data-fold="handoff"><summary>${icon('layers')}<b>下一窗交接</b>${icon('down',16)}</summary>
+    `<div class="handoff" data-key="handoff"><details data-fold="handoff"><summary>${icon('layers')}<b>下一窗交接</b>${icon('down',16)}</summary>
       <p>${esc(d.handoff)}</p></details>${button('handoff','复制交接','copy','primary')}</div>`
 }
 
@@ -110,10 +117,10 @@ export function report(d,db,state) {
       <p>仍包含本地时间、主题标签与统计量，请在分享前核对。</p></div>`:''}
     ${health(r,db)}
     ${share?'':localContent(d)}
-    <div class="line section"><h3>${share?'最近轮次':'对话与执行'}</h3><small>最近在前 · ${r.errors} 条错误记录</small></div>
+    <div class="line section" data-key="section"><h3>${share?'最近轮次':'对话与执行'}</h3><small>最近在前 · ${r.errors} 条错误记录</small></div>
     ${r.client==='ag'?'<p>Antigravity 的状态、轮次和调用量由步骤类型估算。</p>':''}
     ${d.clipped?'<p>长会话仅展示近期节选，较长的内容已截取。</p>':''}
-    <div class="timeline">${timeline(d)}</div>`
+    <div class="timeline" data-key="timeline">${timeline(d)}</div>`
   return `<div class="report-top line">
       ${button('back','返回列表','back','icon-only mobile')}
       <div class="crumb line" title="${esc(d.cwd||'')}">${icon(share?'shield':'folder',16)}

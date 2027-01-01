@@ -2,31 +2,25 @@
 
 ## 当前进度
 
-Windows 本地可试用版已交付。双击 `start-session-vault.cmd` 使用普通 Rust release 和系统 WebView2。当前 `target/release/session-vault.exe` 不含 desktop-probe，界面资源已嵌入。Python 保留兼容入口。无进行中的构建或测试实例。上窗的隔离测试残留目录已确认为空并移除。
+Windows 桌面单文件版已交付到 `F:\AiCoding\Apps\MyApps\SessionVault\SessionVault.exe`，目录里只有此文件。普通 release，6,130,176 字节，SHA-256 为 `E9EFBB366655A64847322CF9C1B6CAD2152CDCBF42569B34F07FBBCE5C110811`。双击无控制台，使用系统 WebView2。标题栏、任务栏以及文件图标都用项目现有的薄荷绿叠层标识。
 
-已确认本轮仅处理关窗、验收和使用说明，保留既有混合工作区，不暂存、不提交、不打标签、不发布、不推送。无须用户确认的事项。只读来源对照仅核对摘要和汇总，不保存真实内容。
-
-原版在普通空窗口上未稳定重现上窗超过 15 秒的等待，未能确定那一次的唯一原因。独立复现了可确定的一条延时路径，回环请求正文未完成时，关窗后监听已停止，但进程等了约 8.05 秒。现已限制桌面 HTTP 收尾等待时间，并让窗口退出不再只依赖 Tao 等到空闲重绘。测试的超时兜底不计作通过。
+已确认保留仓库脚本与原 CLI 的参数和无参数行为。独立 GUI 与 CLI 共享实现。自动同步仍按原频率执行，同一有效会话刷新时就地更新。失效快照、切换会话和进入分享预览仍立即清空旧详情。未改写来源、未读取真实会话做验证，未暂存、提交、打标签或推送。没有待确认事项或后台测试/构建。开始工作前已有的旧版窗口保持运行，既有进程不会热更新。
 
 ## 已改文件
 
-- 本窗 `src/desktop.rs` 处理主窗口 CloseRequested / Destroyed，在 UI 线程通知 Win32 消息循环退出并正常返回；隐藏宿主后释放 WebView2，继续正常清理。
-- 本窗 `src/main.rs` 桌面端给在途响应 1 秒收尾，然后释放 Tokio 运行时和未完成的套接字，已启动的阻塞文件操作仍会完成。浏览器入口继续原有的优雅关闭。
-- 本窗 `tests/native_launcher.py` 通过脚本启动真实可见窗口，以 Windows UI Automation 检查“已同步”、合成会话标题和详情按钮或空状态。验证普通关窗、未完成请求下的系统关窗、退出码、进程树、重新绑定端口、临时配置、只读来源和探针开关。隐藏探针模式隔离演示导出。
-- 本窗 `README.md`、`HANDOFF.md` 更新默认启动、构建依赖、Python 兼容、并发与内存预算、验证步骤和本地交付状态。
-- 上窗已有 `Cargo.toml`、`Cargo.lock`、`src/`、`start-session-vault.cmd`、`tests/desktop_probe.js`、`tests/native_bench.py`、`tests/native_parity.py` 等 Rust 实现与验证文件，以及更早的 Python、Web 和测试修改，全部保留。构建产物在被忽略的 target 目录。
+- `Cargo.toml`、`Cargo.lock`、`build.rs`、`session_vault/mark.ico` 嵌入来自 `session_vault/web/mark.svg` 的 12 尺寸图标及产品信息，新增构建依赖 winresource。
+- `src/lib.rs` 承接原入口的启动与收尾逻辑。`src/main.rs` 保留 CLI，`src/bin/session-vault-desktop.rs` 提供默认打开窗口的 Windows GUI 入口。`src/desktop.rs` 分别加载小图标与大图标。`session_vault/desktop.py` 兼容入口也使用相同 ICO。
+- `session_vault/web/app.js`、`session_vault/web/report.js` 以选中行和链版本判断是否需取详情，按稳定标识复用节点，响应提交时保持阅读位置、展开项与焦点。保留请求版本检查，防止迟到的本机数据覆盖分享预览。
+- `tests/native_launcher.py` 新增独立 EXE 无参数启动、真实计时刷新、文件和窗口图标校验。`tests/desktop_refresh.py` 新增 WebView2 延迟刷新与隐私边界回归。`README.md`、`HANDOFF.md` 更新说明与验收记录。
 
 ## 验证结果
 
-- `cargo fmt --all -- --check`、`cargo clippy --quiet --locked --release --all-targets --all-features -j 3 -- -D warnings` 通过。`cargo test --quiet --release --locked -j 3` 通过 19 项合成测试，真实对照默认忽略 1 项。
-- `cargo test --release --locked -q -j 3 local_parity -- --ignored --nocapture` 已单独通过，517 条同版本记录，0 条版本变化，字段差异 0。普通版 `--check` 汇总 Codex 206、Claude 2、AG 309，跳过 0，AG 其中 1 条不完整。活动源可能变化，两次读取间版本不同的记录会单列，邻接链也可能受影响。
-- `python -B -m unittest discover -q` 通过 78 项。桌面虚拟环境下 `tests.desktop_smoke` 和 `tests.desktop_startup` 均通过。Node 对 app.js 和 desktop_probe.js 的语法检查通过。
-- 构建 desktop-probe 后执行 `python -B -m tests.native_launcher --probe-demo` 通过，验证隐藏窗口接力链、暂停恢复、分享隔离、演示导出、忽略恢复和配置清理。随后 `cargo build --release --locked -j 3` 已恢复普通版，二进制未检出探针脚本或参数标记，`--check --demo` 返回 0，附加 `--probe` 返回 2。
-- `python -B -m tests.native_launcher` 通过。另实测可执行文件缺失时默认脚本调用 Cargo 恢复相同普通版（本机已有构建缓存），文件存在时直接启动。最终可见合成列表与详情 WM_CLOSE 至退出码 0 为 0.500 秒，空列表带未完成请求 SC_CLOSE 至退出码 0 为 1.172 秒。均无 Python 子进程，应用与 WebView2 子进程退出，原端口可绑定监听，临时配置删除，源未改写，未使用测试兜底。启动早期额外 3 次关窗均在 1 秒内退出并清理配置。
-- 本窗未改扫描和首屏路径，README 沿用上窗三组交替测试的中位数。列表详情 1.297 → 0.516 秒，同步 2.844 → 1.891 秒。含 WebView2 的进程树工作集峰值 / 稳定值 724.2 / 507.5 → 485.0 / 451.2 MiB，私有提交量峰值 / 稳定值 560.4 / 309.3 → 360.7 / 323.3 MiB，稳定私有提交量增加 14.0 MiB。工作集相加会重复计算共享页。
+- `cargo fmt --all -- --check`、`cargo clippy --locked --release --all-targets --all-features -j 3 -- -D warnings`、三个 JS 文件的 `node --check` 通过。`cargo test --locked --release -j 3` 通过 19 项，默认忽略读取真实来源的 local_parity 1 项。`python -B -m unittest discover -q` 通过 78 项。
+- 虚拟环境运行 `tests.desktop_smoke`、`tests.desktop_startup`、`tests.desktop_refresh` 通过。覆盖延迟请求期间滚动与展开、同秒插入、状态变化、键盘焦点、Markdown、来源校验失效及恢复、迟到的私密响应与分享隔离。初测暴露状态提示消失时焦点丢失，已改为就地移除失效兄弟节点并通过复测。
+- desktop-probe 构建及 `python -B -m tests.native_launcher --probe-demo` 通过。已用 `cargo build --release --locked -j 3` 恢复普通版。两入口均通过演示计数并拒绝探针。Windows PE 子系统分别为 GUI 2、控制台 3，两个 EXE 的 12 张内嵌图像均与 ICO 一致。实窗 WM_GETICON 两个槽位均有效，绘制取样颜色与项目标识吻合。
+- 已从空工作目录实测分发副本。运行 `python -B -m tests.native_launcher --standalone F:\AiCoding\Apps\MyApps\SessionVault\SessionVault.exe`，在隔离来源追加合成回复，无手动刷新，右侧自动出现新内容，WM_CLOSE 后 0.360 秒退出。原脚本 `python -B -m tests.native_launcher` 两轮通过，列表详情关窗 0.531 秒，空列表带未完成请求系统关窗 1.203 秒。均核对进程树退出、端口可重用、临时配置清理和来源无额外写入。
 
 ## 下一步清单
 
-- 本轮无剩余开发或待核实的验收。直接双击启动脚本试用，也可从仓库根目录运行 `.\target\release\session-vault.exe --desktop --demo` 查看合成数据。
-- 后续如要重编探针，按 README 在测试后恢复普通版并运行 `python -B -m tests.native_launcher`。如有新关窗超时，区分窗口消息循环、监听状态、扫描和 WebView2 配置占用，仅记录阶段和耗时。
-- 正式发布及远端操作不在本轮范围内。
+- 本轮无未完成或待核实项。直接双击成品即可使用，传入 `--demo` 可仅看合成数据。
+- 后续更新时先按 README 构建普通版，复制 `target\release\session-vault-desktop.exe` 为成品 `SessionVault.exe`，再对该副本运行 `tests.native_launcher --standalone`。无需更改仓库启动脚本。

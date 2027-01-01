@@ -21,6 +21,9 @@ user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+user32.SendMessageW.argtypes = user32.PostMessageW.argtypes
+user32.SendMessageW.restype = wintypes.LPARAM
+WM_GETICON = 0x007F
 WM_CLOSE, WM_QUIT = 0x0010, 0x0012
 WM_SYSCOMMAND, SC_CLOSE = 0x0112, 0xF060
 
@@ -47,7 +50,19 @@ def window(app):
     return next(iter(matches), None)
 
 
-def rendered(hwnd, sample):
+def check_icons(hwnd, exe):
+    # Explorer must find an icon group, and both slots on the real top-level
+    # window must be populated (ICON_SMALL and ICON_BIG).
+    extract = ctypes.WinDLL("shell32").ExtractIconExW
+    extract.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.HICON),
+                        ctypes.POINTER(wintypes.HICON), wintypes.UINT]
+    extract.restype = wintypes.UINT
+    assert extract(str(exe), -1, None, None, 0) == 1, "Missing application icon resource"
+    icons = [user32.SendMessageW(hwnd, WM_GETICON, index, 0) for index in (0, 1)]
+    assert all(icons) and icons[0] != icons[1], "Missing window or taskbar icon"
+
+
+def rendered(hwnd, sample, updated=False):
     # Check visible, laid-out, dynamic page content via Windows UI Automation.
     # Scope the query to this window. Never return text, URLs or screenshots.
     script = r"""
@@ -56,7 +71,8 @@ Add-Type -AssemblyName UIAutomationClient
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$env:SV_TEST_HWND)
 $scope = [System.Windows.Automation.TreeScope]::Descendants
 $condition = [System.Windows.Automation.Condition]::TrueCondition
-$end = [DateTime]::UtcNow.AddSeconds(12)
+$end = [DateTime]::UtcNow.AddSeconds(25)
+$updated = $env:SV_TEST_UPDATED -eq '1'
 do {
     $synced = $empty = $title = $detail = $false
     foreach ($item in $root.FindAll($scope, $condition)) {
@@ -64,7 +80,10 @@ do {
             if ($c.IsOffscreen -or $c.BoundingRectangle.IsEmpty) { continue }
             if ($c.Name -like '已同步 *') { $synced = $true }
             if ($c.Name -eq '当前范围内没有会话') { $empty = $true }
-            if ($c.Name -like '*Launcher sample*') { $title = $true }
+            if (!$updated -and $c.Name -like '*Launcher sample*') { $title = $true }
+            if ($updated -and $c.Name -eq 'Automatic update received' -and
+                $c.BoundingRectangle.Left -gt ($root.Current.BoundingRectangle.Left +
+                    0.43 * $root.Current.BoundingRectangle.Width)) { $title = $true }
             if ($c.Name -eq '复制交接') { $detail = $true }
         } catch [System.Windows.Automation.ElementNotAvailableException] {}
     }
@@ -75,8 +94,9 @@ do {
 exit 1
 """
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                            env=dict(os.environ, SV_TEST_HWND=str(hwnd), SV_TEST_SAMPLE=str(int(sample))),
-                            timeout=20,
+                            env=dict(os.environ, SV_TEST_HWND=str(hwnd), SV_TEST_SAMPLE=str(int(sample)),
+                                     SV_TEST_UPDATED=str(int(updated))),
+                            timeout=32,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert result.returncode == 0, "Expected synced content was not visible in WebView2"
 
@@ -122,8 +142,8 @@ def probe_demo():
     print("PASS hidden demo interactions, isolated share export, no markers, profile removed")
 
 
-def smoke(pending=False):
-    exe = Path("target/release/session-vault.exe").resolve()
+def smoke(pending=False, standalone=None):
+    exe = (standalone or Path("target/release/session-vault.exe")).resolve()
     # The launcher also handles a fresh checkout before the executable exists.
     launch_timeout = 10 if exe.is_file() else 900
     with TemporaryDirectory() as tmp:
@@ -136,13 +156,18 @@ def smoke(pending=False):
                        payload=dict(type="user_message", message="Launcher sample"))
             content = (json.dumps(row) + "\n").encode()
             sample.write_bytes(content)
-        with subprocess.Popen(["cmd.exe", "/d", "/c", "start-session-vault.cmd"], env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL) as launcher:
-            assert launcher.wait(timeout=launch_timeout) == 0, "Default launcher failed"
-            app = next(p for p in psutil.process_iter(["name"])
-                       if p.info["name"] == exe.name and p.ppid() == launcher.pid
-                       and Path(p.exe()).resolve() == exe)
+        if standalone:
+            # No arguments, no working-directory resources or launcher.
+            app = psutil.Popen([str(exe)], cwd=base, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            with subprocess.Popen(["cmd.exe", "/d", "/c", "start-session-vault.cmd"], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) as launcher:
+                assert launcher.wait(timeout=launch_timeout) == 0, "Default launcher failed"
+                app = next(p for p in psutil.process_iter(["name"])
+                           if p.info["name"] == exe.name and p.ppid() == launcher.pid
+                           and Path(p.exe()).resolve() == exe)
         hwnd = None
         conn = socket.socket()
         try:
@@ -154,6 +179,16 @@ def smoke(pending=False):
                 sleep(.05)
             assert hwnd, "Window unavailable"
             rendered(hwnd, sample=not pending)
+            check_icons(hwnd, exe)
+            if standalone:
+                # Only this fixture writer appends to the synthetic source.
+                row = dict(timestamp=1001, type="event_msg",
+                           payload=dict(type="agent_message", message="Automatic update received"))
+                addition = (json.dumps(row) + "\n").encode()
+                with sample.open("ab") as stream:
+                    stream.write(addition)
+                content += addition
+                rendered(hwnd, sample=True, updated=True)
             assert window(app) == hwnd
             children = app.children(recursive=True)
             names = []
@@ -194,15 +229,18 @@ def smoke(pending=False):
             assert sample.read_bytes() == content
             assert set((base / "codex").rglob("*")) == {sample.parent, sample}
     how = "empty view, SC_CLOSE with pending request" if pending else "list and detail, WM_CLOSE"
-    print(f"PASS launcher, visible synced WebView2, no Python children, {how} to exit 0 in "
+    entry = "standalone, automatic refresh" if standalone else "launcher"
+    print(f"PASS {entry}, icons, visible synced WebView2, no Python children, {how} to exit 0 in "
           f"{elapsed:.3f}s, processes gone, port rebound, profile removed", flush=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--probe-demo"]:
         sys.exit(probe_demo())
+    if len(sys.argv) == 3 and sys.argv[1] == "--standalone":
+        sys.exit(smoke(standalone=Path(sys.argv[2])))
     if sys.argv[1:]:
-        sys.exit("Usage: python -B -m tests.native_launcher [--probe-demo]")
+        sys.exit("Usage: python -B -m tests.native_launcher [--probe-demo | --standalone EXE]")
     smoke()
     smoke(pending=True)
     # --check --demo is side-effect free even if someone left a probe build.
